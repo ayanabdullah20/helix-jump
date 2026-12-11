@@ -24,20 +24,22 @@ public class PlayfabManager : MonoBehaviour
 
     private void Awake()
     {
-        if (Instance == null)
-        {
-            Instance = this;
-            DontDestroyOnLoad(gameObject);
-        }
-        else
-        {
-            Destroy(gameObject);
-        }
+        // Each game scene has its own manager, wired to that scene's UI. The PlayFab login itself
+        // is static, so it survives scene reloads and only happens once.
+        Instance = this;
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
     }
 
     private void Start()
     {
-        LoginWithDeviceID();
+        if (!PlayFabClientAPI.IsClientLoggedIn())
+        {
+            LoginWithDeviceID();
+        }
     }
 
     public void LoginWithDeviceID()
@@ -64,6 +66,8 @@ public class PlayfabManager : MonoBehaviour
         Debug.Log($"PlayFab ID: {result.PlayFabId}");
         OnLoginComplete?.Invoke(true);
 
+        // The reply can arrive after the scene was reloaded and this object destroyed.
+        if (this == null || UsernamePanel == null) return;
         if (!PlayerPrefs.HasKey("Username"))
         {
             UsernamePanel.SetActive(true);
@@ -124,6 +128,7 @@ public class PlayfabManager : MonoBehaviour
         Debug.Log($"Retrieved {result.Leaderboard.Count} leaderboard entries");
         OnLeaderboardReceived?.Invoke(result.Leaderboard);
 
+        if (this == null || contentParent == null) return;
         for (int i = contentParent.transform.childCount - 1; i >= 0; i--)
         {
             Destroy(contentParent.transform.GetChild(i).gameObject);
@@ -165,7 +170,7 @@ public class PlayfabManager : MonoBehaviour
         Debug.Log($"Display name set successfully: {result.DisplayName}");
         OnDisplayNameSet?.Invoke(true);
         PlayerPrefs.SetString("Username", result.DisplayName);
-        UsernamePanel.SetActive(false);
+        if (this != null && UsernamePanel != null) UsernamePanel.SetActive(false);
     }
 
     private void OnDisplayNameFailure(PlayFabError error)

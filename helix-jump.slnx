@@ -1,5 +1,5 @@
 ﻿<Solution>
-  <Project Path="PlayFab.csproj" />
   <Project Path="Assembly-CSharp.csproj" />
+  <Project Path="PlayFab.csproj" />
   <Project Path="PlayFabSDKEditor.csproj" />
 </Solution>

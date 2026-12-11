@@ -21,32 +21,94 @@ public class HelixController : MonoBehaviour
     private float currentCameraMoveDuration;
     private bool iscameraMoving;
     public Player player;
+    private Rigidbody helixBody;
+
+    [Header("Levels mode")]
+    [Tooltip("Colour of the safe slices, one per level, repeating.")]
+    public Color[] levelColors =
+    {
+        new Color(1f, 0.93f, 0f), new Color(0.25f, 0.8f, 1f), new Color(0.55f, 0.95f, 0.35f),
+        new Color(1f, 0.55f, 0.85f), new Color(0.7f, 0.5f, 1f), new Color(1f, 0.65f, 0.2f),
+    };
+    public Color finishColor = new Color(1f, 1f, 1f);
+
+    // Swipe distances are measured against this screen width, so rotation feels the same on every phone.
+    const float ReferenceScreenWidth = 1080f;
+
+    private int totalStacks;     // Levels mode: normal stacks before the finish platform
+    private int nextStackIndex;  // index of the next stack to place at the bottom
+    private int clearedStacks;
+    private Material themedSafe, finishMaterial;
+
+    public int ClearedStacks => clearedStacks;
+    public int TotalStacks => totalStacks;
+    bool IsLevels => GameSession.Mode == GameMode.Levels;
 
     void Start()
     {
         ball = GameObject.FindGameObjectWithTag("Player");
+        // A kinematic Rigidbody lets physics move all slice colliders together as one body when the
+        // helix rotates, instead of rebuilding ~80 static colliders every frame.
+        helixBody = GetComponent<Rigidbody>();
+        if (!helixBody) helixBody = gameObject.AddComponent<Rigidbody>();
+        helixBody.isKinematic = true;
+        helixBody.useGravity = false;
+
+        var prefabStack = stackprefab.GetComponent<Stack>();
+        if (IsLevels)
+        {
+            totalStacks = GameSession.StacksForLevel(GameSession.Level);
+            // Material copies made once per scene; never change the shared asset (that edits the .mat file in the Editor).
+            themedSafe = new Material(prefabStack.safeMaterial);
+            themedSafe.color = levelColors[(GameSession.Level - 1) % levelColors.Length];
+            finishMaterial = new Material(prefabStack.safeMaterial);
+            finishMaterial.color = finishColor;
+        }
         spawninitialstacks();
         MainCamera = Camera.main;
         currentCameraMoveDuration = cameramoveDuration;
     }
+
+    void OnDestroy()
+    {
+        if (themedSafe) Destroy(themedSafe);
+        if (finishMaterial) Destroy(finishMaterial);
+    }
+
+    int CurrentDifficulty => IsLevels
+        ? GameSession.DifficultyForLevel(GameSession.Level)
+        : GameSession.DifficultyForScore(GameManager.instance ? GameManager.instance.score : 0);
+
+    // Builds stack number `index` (0 = top). Returns false when the level has no more stacks to place.
+    bool SetupStack(GameObject stack, int index)
+    {
+        var s = stack.GetComponent<Stack>();
+        if (IsLevels)
+        {
+            if (index > totalStacks) return false;
+            if (themedSafe) s.safeMaterial = themedSafe;
+            if (index == totalStacks) { s.SetupFinish(finishMaterial); return true; }
+        }
+        s.generateRandomStack(index == 0, CurrentDifficulty);
+        return true;
+    }
+
     void spawninitialstacks()
     {
         for (int i = 0; i < 10; i++)
         {
             Vector3 spawnPos = new Vector3(0f, -i * gapbetweenstacks, 0f);
             GameObject stack = Instantiate(stackprefab, spawnPos, Quaternion.identity);
-            if (i == 0)
+            if (!SetupStack(stack, i))
             {
-                stack.GetComponent<Stack>().generateRandomStack(true);
-            }
-            else
-            {
-                stack.GetComponent<Stack>().generateRandomStack(false);
+                Destroy(stack);
+                break;
             }
             stacklist.Add(stack);
             stack.transform.SetParent(transform);
+            loweststackY = spawnPos.y;
+            nextStackIndex = i + 1;
         }
-        loweststackY = -9 * gapbetweenstacks;
     }
     private void Update()
     {
@@ -99,7 +161,6 @@ public class HelixController : MonoBehaviour
                 MainCamera.transform.position = cameraTargetpos;
                 iscameraMoving = false;
                 currentCameraMoveDuration = cameramoveDuration;
-                Debug.Log("Camera Move Completed");
             }
         }
     }
@@ -112,27 +173,43 @@ public class HelixController : MonoBehaviour
             if(stacklist[i] && ball.transform.position.y < stacklist[i].transform.position.y)
             {
                 stackcleared(i);
-                GameManager.instance.addscore(10);
                 break;
             }
         }
 
     }
+
+    // Called by the ball when it smashes through a stack during a combo.
+    public void SmashStack(Stack stack)
+    {
+        int index = stacklist.IndexOf(stack.gameObject);
+        if (index >= 0) stackcleared(index);
+    }
+
     void stackcleared(int index)
     {
         GameObject clearedstack = stacklist[index];
         stacklist.RemoveAt(index);
-        if(clearedstack)
+        clearedStacks++;
+        if (GameFeel.Instance) GameFeel.Instance.BreakStack(clearedstack.GetComponent<Stack>());
+        if (player) player.OnStackPassed();
+
+        // Reuse the cleared stack at the bottom instead of Destroy + Instantiate,
+        // which caused garbage collection spikes on phones.
+        if (SetupStack(clearedstack, nextStackIndex))
         {
-            Destroy(clearedstack);
-            Debug.Log("Stack Cleared");
+            loweststackY -= gapbetweenstacks;
+            clearedstack.transform.SetPositionAndRotation(new Vector3(0f, loweststackY, 0f), Quaternion.identity);
+            stacklist.Add(clearedstack);
+            nextStackIndex++;
         }
-        loweststackY -= gapbetweenstacks;
-        Vector3 spawnPos = new Vector3(0f, loweststackY, 0f);
-        GameObject newstack = Instantiate(stackprefab, spawnPos, Quaternion.identity,transform);
-        newstack.GetComponent<Stack>().generateRandomStack(false);
-        stacklist.Add(newstack);
-        Debug.Log("New Stack Spawned at pos y : " + loweststackY);
+        else
+        {
+            clearedstack.SetActive(false); // Levels mode: everything down to the finish is already placed.
+        }
+
+        GameManager.instance.OnStackCleared(player ? player.ComboMultiplier : 1);
+
         if (MainCamera)
         {
             // If camera already had a pending target, accumulate downwards to avoid drift
@@ -155,9 +232,8 @@ public class HelixController : MonoBehaviour
     }
     void RotateHelix(float swipedistance)
     {
-
-            float rotationAmount = -swipedistance * rotationSpeed;
-            transform.Rotate(0f, rotationAmount, 0f);
-        
+        float normalized = swipedistance / Mathf.Max(1, Screen.width) * ReferenceScreenWidth;
+        float rotationAmount = -normalized * rotationSpeed;
+        transform.Rotate(0f, rotationAmount, 0f);
     }
 }
